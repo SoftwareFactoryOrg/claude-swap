@@ -1846,6 +1846,16 @@ class ClaudeAccountSwitcher:
         self._poll_inputs_cache = (mtime, inputs)
         return inputs
 
+    def managed_account_numbers(self) -> list[str]:
+        """Every managed account number in rotation order, disabled or not.
+
+        ``switchable_account_numbers`` is the selection view; token keepalive
+        needs the superset, since a disabled slot's refresh token dies from
+        disuse just like any other.
+        """
+        data = self._get_sequence_data() or {}
+        return [str(num) for num in data.get("sequence", [])]
+
     def switchable_account_numbers(self) -> list[str]:
         """Account numbers in rotation order eligible for automatic selection.
 

@@ -116,7 +116,7 @@ class EngineHarness:
             self.settings,
             self.events.append,
             clock=self.clock,
-            **kwargs,
+            **{"keepalive": False, **kwargs},
         )
 
     def seed(self, num: int, email: str, *, expires_at: int | None = None) -> None:
@@ -6959,3 +6959,112 @@ class TestFreshenRoutesThroughGate:
         assert gate_calls["args"][0] == "2"
         assert "called" not in direct, "freshen must not POST outside the gate"
 
+
+
+class TestTokenKeepalive:
+    """Inactive slots are refreshed on their own schedule, apart from usage."""
+
+    @staticmethod
+    def _ms(h: "EngineHarness", hours: float) -> int:
+        return int(h.clock.now * 1000 + hours * 3600 * 1000)
+
+    @staticmethod
+    def _gate(calls: list, error: str | None = None):
+        fresh = json.dumps({
+            "claudeAiOauth": {
+                "accessToken": "sk-new", "refreshToken": "rt-new",
+                "expiresAt": 9999999999000,
+            }
+        })
+
+        def gate(num, email, snapshot):
+            calls.append(num)
+            if error:
+                return oauth.RefreshOutcome(None, error)
+            return oauth.RefreshOutcome(fresh, None)
+
+        return gate
+
+    def _harness(self, temp_home: Path, exp: dict[int, float]) -> "EngineHarness":
+        h = EngineHarness(temp_home)
+        for num, hours in exp.items():
+            h.seed(num, f"u{num}@example.com", expires_at=self._ms(h, hours))
+        h.make_live("u1@example.com", 1)
+        return h
+
+    def test_refreshes_inactive_slot_near_expiry_but_not_active_or_fresh(
+        self, temp_home
+    ):
+        h = self._harness(temp_home, {1: -5, 2: 0.5, 3: 6})
+        calls: list = []
+        h.switcher.consume_backup_grant = self._gate(calls)
+        h.engine._keepalive_inactive_slots("1", set())
+        assert calls == ["2"]  # 1 is active, 3 is not due
+
+    def test_refreshes_already_lapsed_slot(self, temp_home):
+        h = self._harness(temp_home, {1: 5, 2: -48})
+        calls: list = []
+        h.switcher.consume_backup_grant = self._gate(calls)
+        h.engine._keepalive_inactive_slots("1", set())
+        assert calls == ["2"]
+
+    def test_caps_per_pass_soonest_expiry_first(self, temp_home):
+        h = self._harness(temp_home, {1: 5, 2: -1, 3: -10, 4: -5, 5: 1, 6: -20})
+        calls: list = []
+        h.switcher.consume_backup_grant = self._gate(calls)
+        h.engine._keepalive_inactive_slots("1", set())
+        assert calls == ["6", "3", "4"]
+
+    def test_rate_limited_between_passes(self, temp_home):
+        h = self._harness(temp_home, {1: 5, 2: -1})
+        calls: list = []
+        h.switcher.consume_backup_grant = self._gate(calls, error="transient")
+        h.engine._keepalive_inactive_slots("1", set())
+        h.clock.advance(60)
+        h.engine._keepalive_inactive_slots("1", set())
+        assert calls == ["2"]
+        h.clock.advance(15 * 60)
+        h.engine._keepalive_inactive_slots("1", set())
+        assert calls == ["2", "2"]
+
+    def test_skips_quarantined_and_dry_run(self, temp_home):
+        h = self._harness(temp_home, {1: 5, 2: -1})
+        calls: list = []
+        h.switcher.consume_backup_grant = self._gate(calls)
+        h.engine._keepalive_inactive_slots("1", {"2"})
+        assert calls == []
+        h.engine.dry_run = True
+        h.clock.advance(3600)
+        h.engine._keepalive_inactive_slots("1", set())
+        assert calls == []
+
+    def test_dead_lineage_is_quarantined(self, temp_home):
+        h = self._harness(temp_home, {1: 5, 2: -1})
+        h.switcher.consume_backup_grant = self._gate([], error="invalid_grant")
+        h.engine._keepalive_inactive_slots("1", set())
+        assert "2" in h.state().get("quarantine", {})
+        assert "account-quarantined" in h.kinds()
+
+    def test_transient_failure_does_not_quarantine(self, temp_home):
+        h = self._harness(temp_home, {1: 5, 2: -1})
+        h.switcher.consume_backup_grant = self._gate([], error="transient")
+        h.engine._keepalive_inactive_slots("1", set())
+        assert h.state().get("quarantine", {}) == {}
+
+    def test_runs_during_tick_even_when_usage_unreadable(self, temp_home):
+        h = self._harness(temp_home, {1: 5, 2: -1})
+        calls: list = []
+        h.switcher.consume_backup_grant = self._gate(calls)
+        h.engine = h._make_engine(keepalive=True)
+        h.tick_with_entries({})
+        assert calls == ["2"]
+
+    def test_a_keepalive_crash_never_breaks_the_tick(self, temp_home):
+        h = self._harness(temp_home, {1: 5, 2: -1})
+
+        def boom(*a, **k):
+            raise RuntimeError("boom")
+
+        h.switcher.managed_account_numbers = boom
+        h.engine = h._make_engine(keepalive=True)
+        h.tick_with_entries({})  # must not raise

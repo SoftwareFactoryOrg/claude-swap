@@ -89,6 +89,17 @@ _SYSTEMIC_STATUSES = tuple(_SYSTEMIC_MESSAGES)
 # expired" re-read holds with margin after our swap.
 FRESHEN_BUFFER_MS = 10 * 60 * 1000
 
+# Token keepalive: inactive slots are refreshed on their own schedule, apart
+# from usage polling, so a slot the usage endpoint refuses (403/429 backoff,
+# parked) still has its refresh token rotated before it goes stale from
+# disuse. A slot is due once its access token expires within the buffer (or
+# already has); at most KEEPALIVE_MAX_PER_PASS grants are consumed per pass,
+# soonest-expiring first, so a first run over many lapsed slots spreads out
+# instead of bursting the token endpoint.
+KEEPALIVE_BUFFER_MS = 2 * 60 * 60 * 1000
+KEEPALIVE_INTERVAL_S = 15 * 60.0
+KEEPALIVE_MAX_PER_PASS = 3
+
 # Sleep caps around a known quota reset (RESET_SLACK_S lives in poll_policy
 # with the rest of the cadence numbers). Recheck at the exhausted-account poll
 # cadence: providers can grant quota before the previously reported reset, and
@@ -647,6 +658,7 @@ class AutoSwitchEngine:
         dry_run: bool = False,
         state_path: Path | None = None,
         clock: Callable[[], float] = time.time,
+        keepalive: bool = True,
     ):
         self.switcher = switcher
         self.settings = settings
@@ -664,6 +676,10 @@ class AutoSwitchEngine:
         self.dry_run = dry_run
         self.state_path = state_path or (switcher.backup_dir / STATE_FILENAME)
         self.clock = clock
+        # Refresh inactive slots' tokens each tick (see
+        # ``_keepalive_inactive_slots``); tests of unrelated tick behavior
+        # turn it off so seeded near-expiry tokens are not consumed.
+        self.keepalive = keepalive
         self._stop = threading.Event()
         # Cuts the current inter-tick sleep short (a session threshold change
         # from the TUI should show a fresh decision now, not next interval).
@@ -679,6 +695,7 @@ class AutoSwitchEngine:
         # ``_idle_hold_since`` survives across ticks (elapsed-time cap);
         # ``_idle_hold_slow`` is per-tick like ``_blocked_wait_long``.
         self._idle_hold_since: float | None = None
+        self._last_keepalive_ts: float | None = None
         self._idle_hold_slow = False
         # One-shot typo guard for ``autoswitch.model``: resolved (and possibly
         # warned) on the first tick where every relevant account has readable
@@ -766,7 +783,9 @@ class AutoSwitchEngine:
 
     # -- freshening -----------------------------------------------------------
 
-    def _freshen_target(self, number: str, email: str) -> str:
+    def _freshen_target(
+        self, number: str, email: str, buffer_ms: int = FRESHEN_BUFFER_MS
+    ) -> str:
         """Ensure a candidate's stored token outlives Claude Code's 5-min
         refresh buffer before it gets activated.
 
@@ -797,7 +816,7 @@ class AutoSwitchEngine:
         now_ms = self.clock() * 1000
         near_expiry = (
             isinstance(expires_at, (int, float))
-            and now_ms + FRESHEN_BUFFER_MS >= expires_at
+            and now_ms + buffer_ms >= expires_at
         )
         if not near_expiry:
             return "ok"
@@ -874,6 +893,64 @@ class AutoSwitchEngine:
             return False
         return slot_identity["uuid"] != ta_uuid
 
+    # -- keepalive ------------------------------------------------------------
+
+    def _keepalive_inactive_slots(
+        self, current: str | None, quarantined: set[str]
+    ) -> None:
+        """Refresh inactive slots whose token is near expiry. Never raises.
+
+        Independent of usage polling: the consume gate needs only the slot's
+        stored credential, so a slot the usage endpoint keeps refusing is
+        still kept alive. The active slot is left to Claude Code, and a slot
+        with a live ``cswap run`` session owns its own token
+        (``_freshen_target`` skips it). A dead lineage is quarantined exactly
+        as a failed freshen-before-switch would; every other failure is
+        retried on a later pass.
+        """
+        if self.dry_run:
+            return
+        now = self.clock()
+        if (
+            self._last_keepalive_ts is not None
+            and now - self._last_keepalive_ts < KEEPALIVE_INTERVAL_S
+        ):
+            return
+        self._last_keepalive_ts = now
+        try:
+            now_ms = now * 1000
+            due: list[tuple[float, str, str]] = []
+            for num in self.switcher.managed_account_numbers():
+                if num == current or num in quarantined:
+                    continue
+                if self.switcher.account_kind_for(num) == "api_key":
+                    continue
+                email = self.switcher.account_email(num)
+                if not email:
+                    continue
+                creds = self.switcher.read_account_credentials(num, email)
+                data = oauth.extract_oauth_data(creds) if creds else None
+                if not data or not data.get("refreshToken"):
+                    continue
+                expires_at = data.get("expiresAt")
+                if isinstance(expires_at, (int, float)) and (
+                    now_ms + KEEPALIVE_BUFFER_MS >= expires_at
+                ):
+                    due.append((float(expires_at), num, email))
+            due.sort()
+            for _, num, email in due[:KEEPALIVE_MAX_PER_PASS]:
+                status = self._freshen_target(
+                    num, email, buffer_ms=KEEPALIVE_BUFFER_MS
+                )
+                if status in ("invalid_grant", "identity-conflict"):
+                    self._quarantine(num, email, status)
+                elif status != "ok":
+                    _logger.info(
+                        "Keepalive for account %s deferred: %s", num, status
+                    )
+        except Exception:
+            _logger.warning("Token keepalive pass failed", exc_info=True)
+
     # -- tick -----------------------------------------------------------------
 
     def tick(self) -> TickOutcome:
@@ -906,6 +983,8 @@ class AutoSwitchEngine:
         )
 
         current = self.switcher.current_account_number()
+        if self.keepalive:
+            self._keepalive_inactive_slots(current, quarantined)
         if current is None:
             self._emit(
                 PollEvent(active=None, headroom={}, threshold=settings.threshold)
