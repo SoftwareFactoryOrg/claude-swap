@@ -87,6 +87,7 @@ from claude_swap.process_detection import get_running_instances
 from claude_swap import poll_policy
 from claude_swap.settings import load_settings, parse_model_names, settings_path
 from claude_swap.usage_store import (
+    PARK_FAILURE_THRESHOLD,
     FetchRecord,
     UsageEntry,
     UsageStore,
@@ -220,28 +221,53 @@ def sentinel_note(entry: UsageEntry, now: float | None = None) -> str:
             wait = max(0.0, entry.backoff_until - now)
             mins = max(1, round(wait / 60))
             wait_s = f"{mins}m" if mins < 90 else f"{mins // 60}h {mins % 60}m"
+            fails = (
+                f" ({entry.consecutive_failures} failures in a row)"
+                if entry.consecutive_failures >= PARK_FAILURE_THRESHOLD
+                else ""
+            )
             return (
                 f"token expired — usage fetch backing off after "
-                f"{entry.last_error or 'errors'}; next try in {wait_s}"
+                f"{entry.last_error or 'errors'}{fails}; next try in {wait_s}"
             )
     return SENTINEL_NOTES.get(sentinel, sentinel) if sentinel else ""
 
 
-def last_seen_note(entry: UsageEntry) -> str | None:
+# A last-good reading older than this is flagged stale: it is still the best
+# number cswap has, but no longer a statement about the account right now.
+LAST_SEEN_STALE_S = 3600.0
+
+
+def last_seen_note(entry: UsageEntry, now: float | None = None) -> str | None:
     """"last seen 53% used · 12m ago" from an entry's last-good measurement.
 
     Public: the TUI renders the same note under sentinel states (see
     ``SENTINEL_NOTES``), so both surfaces stay word-for-word identical.
+
+    A reading whose window has since reset says nothing about the account now
+    (a stored 100% can be days old while the real figure is far lower), and
+    one older than ``LAST_SEEN_STALE_S`` is likely out of date; both are
+    labeled so the number is not mistaken for a live one.
     """
     if entry.last_good is None or entry.fetched_at is None:
         return None
     headroom = oauth.account_headroom(entry.last_good)
     if headroom is None:
         return None
-    return (
+    now = time.time() if now is None else now
+    note = (
         f"last seen {100 - headroom:.0f}% used · "
         f"{format_age(int(entry.fetched_at * 1000))}"
     )
+    reset_passed = any(
+        (ts := poll_policy.parse_reset_ts(resets_at)) is not None and ts <= now
+        for _, _, resets_at in oauth.relevant_windows(entry.last_good)
+    )
+    if reset_passed:
+        return note + " · stale: window has since reset, real usage unknown"
+    if now - entry.fetched_at > LAST_SEEN_STALE_S:
+        return note + " · stale"
+    return note
 
 
 def _usage_entry_lines(entry: UsageEntry) -> list[str]:

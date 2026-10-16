@@ -1733,3 +1733,61 @@ class TestThemeWiring:
             assert app._theme_name == "light"
             assert app.theme == "cswap-light"
 
+
+
+class TestStaleLastSeen:
+    """A last-good reading is labeled when it no longer describes the account."""
+
+    @staticmethod
+    def _entry(pct, age_s, resets_in_s=None, now=1_000_000.0):
+        window = {"pct": pct}
+        if resets_in_s is not None:
+            from datetime import datetime, timezone
+
+            window["resets_at"] = datetime.fromtimestamp(
+                now + resets_in_s, tz=timezone.utc
+            ).isoformat()
+        return UsageEntry(
+            last_good={"five_hour": window},
+            fetched_at=now - age_s,
+            age_s=age_s,
+        )
+
+    def test_recent_reading_is_unlabeled(self):
+        from claude_swap.switcher import last_seen_note
+
+        note = last_seen_note(self._entry(53.0, 720, resets_in_s=3600), 1_000_000.0)
+        assert note.startswith("last seen 53% used")
+        assert "stale" not in note
+
+    def test_old_reading_is_flagged_stale(self):
+        from claude_swap.switcher import last_seen_note
+
+        note = last_seen_note(self._entry(53.0, 5 * 3600, resets_in_s=3600), 1_000_000.0)
+        assert note.endswith("· stale")
+
+    def test_reading_whose_window_has_reset_says_real_usage_unknown(self):
+        from claude_swap.switcher import last_seen_note
+
+        note = last_seen_note(
+            self._entry(100.0, 4 * 86400, resets_in_s=-3600), 1_000_000.0
+        )
+        assert "last seen 100% used" in note
+        assert "window has since reset, real usage unknown" in note
+
+    def test_persistent_failures_are_counted_in_the_backoff_note(self):
+        from claude_swap.switcher import sentinel_note
+
+        now = 1_000_000.0
+        entry = UsageEntry(
+            sentinel=USAGE_TOKEN_EXPIRED,
+            consecutive_failures=164,
+            last_error="http-403",
+            backoff_until=now + 540,
+        )
+        assert sentinel_note(entry, now) == (
+            "token expired — usage fetch backing off after http-403 "
+            "(164 failures in a row); next try in 9m"
+        )
+        few = dataclasses.replace(entry, consecutive_failures=2)
+        assert "failures in a row" not in sentinel_note(few, now)
