@@ -1783,7 +1783,9 @@ class ClaudeAccountSwitcher:
             accounts_info, fetch=fetch, scheduled=scheduled
         )
 
-    def accounts_snapshot(self, fetch: set[str] | None = None) -> AccountsSnapshot:
+    def accounts_snapshot(
+        self, fetch: set[str] | None = None, force: set[str] | None = None
+    ) -> AccountsSnapshot:
         """One-pass structured snapshot of every managed account, for the TUI.
 
         Metadata, active-slot detection, and usage entries all come from a
@@ -1795,7 +1797,9 @@ class ClaudeAccountSwitcher:
         this pass.
         """
         accounts_info = self._build_accounts_info()
-        entries = self._collect_usage_entries(accounts_info, fetch=fetch)
+        entries = self._collect_usage_entries(
+            accounts_info, fetch=fetch, force=force
+        )
         seq_data = self._get_sequence_data() or {}
         active_number: str | None = None
         accounts: list[AccountSnapshot] = []
@@ -5053,6 +5057,7 @@ class ClaudeAccountSwitcher:
         fetch: set[str] | None = None,
         *,
         scheduled: bool = False,
+        force: set[str] | None = None,
     ) -> dict[str, UsageEntry]:
         """Store-backed usage collection: one :class:`UsageEntry` per account.
 
@@ -5133,6 +5138,19 @@ class ClaudeAccountSwitcher:
                 identities,
                 respect_plans=False,
                 repair_overslept=scheduled,
+            )
+        if force:
+            # Explicit per-account refresh: beats the serve TTL and poll plan
+            # (not backoff / dead-token / claims — see reserve(force=True)).
+            forced = [
+                num
+                for num in info_by_num
+                if num in force and num not in sentinels and num not in claims
+            ]
+            claims.update(
+                store.reserve(
+                    forced, identities, respect_plans=False, force=True
+                )
             )
         # An expired ACTIVE credential that cannot reach the fetch path (and
         # its locked refresh) this tick — failure backoff, a concurrent

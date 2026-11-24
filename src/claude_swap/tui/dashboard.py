@@ -46,7 +46,7 @@ class DashboardScreen(Screen):
         Binding("q", "app.quit", "Quit"),
         # Power shortcuts; the menu is the discoverable path.
         Binding("g", "app.open_auto", "Auto view", show=False),
-        Binding("f", "app.refresh_full", "Refresh usage"),
+        Binding("f", "app.refresh_full", "Refresh usage", show=False),
         Binding("j", "cursor_down", show=False),
         Binding("k", "cursor_up", show=False),
     ]
@@ -71,13 +71,13 @@ class DashboardScreen(Screen):
     # -- menu plumbing --------------------------------------------------------
 
     def _root_entries(self) -> MenuEntries:
-        # Views auto-refresh on a poll; "Refresh usage" (also `f`) forces an
-        # immediate full pass instead of waiting for the next tick.
+        # Views auto-refresh on a poll; "Refresh account usage…" opens Watch
+        # with the account picker armed to force-refresh one account now.
         return [
             ("Switch account…", "switch"),
             ("Watch accounts", "watch"),
             ("Auto-switch view", "auto"),
-            ("Refresh usage", "refresh"),
+            ("Refresh account usage…", "refresh"),
             ("Add account…", "add-menu"),
             ("Disable / enable account…", "disable-menu"),
             ("Remove account…", "remove-menu"),
@@ -162,7 +162,7 @@ class DashboardScreen(Screen):
             "switch": self.action_open_switch,
             "watch": app.action_open_watch,
             "auto": app.action_open_auto,
-            "refresh": app.action_refresh_full,
+            "refresh": app.action_open_watch_refresh,
             "add-login": app.action_add_current,
             "add-token": app.action_add_token,
             "quit": app.exit,
@@ -335,15 +335,18 @@ class WatchScreen(AccountListScreen):
     """Live monitor of every account, full detail, hands-off by default.
 
     ``s`` arms selection (cursor appears on the active account); Enter then
-    switches and stays here — you keep watching on the new account. Esc
-    disarms selection first, then leaves the screen.
+    switches and stays here — you keep watching on the new account. ``r``
+    arms the same picker but Enter force-refreshes that account's usage
+    instead. Esc disarms selection first, then leaves the screen.
     """
 
     _WATCH_TITLE = "watching all accounts"
     _SELECT_TITLE = "switch to which account? · enter confirm · esc cancel"
+    _REFRESH_TITLE = "refresh which account's usage? · enter confirm · esc cancel"
 
     BINDINGS = [
         Binding("s", "toggle_select", "Switch"),
+        Binding("r", "toggle_refresh", "Refresh account"),
         Binding("enter", "select_highlighted", "Confirm", priority=True),
         Binding("f", "app.refresh_full", "Refresh", show=False),
         Binding("escape,q", "back", "Back"),
@@ -351,18 +354,22 @@ class WatchScreen(AccountListScreen):
         Binding("up,k", "nav_up", show=False),
     ]
 
-    def __init__(self) -> None:
+    def __init__(self, *, refresh_first: bool = False) -> None:
         super().__init__()
         self._selecting = False
+        self._refresh_mode = False
+        self._refresh_first = refresh_first
 
     def on_mount(self) -> None:
         self.watch(self.app, "refresh_status", self._on_refresh_status)
+        if self._refresh_first:
+            self.call_after_refresh(self._set_selecting, True, refresh=True)
         self.query_one("#list-title", Static).update(self._title_text())
         super().on_mount()
 
     def _title_text(self) -> str:
         if self._selecting:
-            return self._SELECT_TITLE
+            return self._REFRESH_TITLE if self._refresh_mode else self._SELECT_TITLE
         status = self.app.refresh_status
         return f"{self._WATCH_TITLE} · {status}" if status else self._WATCH_TITLE
 
@@ -382,8 +389,9 @@ class WatchScreen(AccountListScreen):
             return None  # monitor mode: no cursor at all
         return super()._index_after_build(snap, first_build, previous)
 
-    def _set_selecting(self, on: bool) -> None:
+    def _set_selecting(self, on: bool, *, refresh: bool = False) -> None:
         self._selecting = on
+        self._refresh_mode = on and refresh
         listview = self.query_one("#accounts", ListView)
         title = self.query_one("#list-title", Static)
         if on:
@@ -391,7 +399,7 @@ class WatchScreen(AccountListScreen):
             if snap is not None and snap.accounts:
                 listview.index = self._active_index(snap)
             listview.focus()
-            title.update(self._SELECT_TITLE)
+            title.update(self._title_text())
         else:
             listview.index = None
             self.set_focus(None)
@@ -401,12 +409,18 @@ class WatchScreen(AccountListScreen):
     def action_toggle_select(self) -> None:
         self._set_selecting(not self._selecting)
 
+    def action_toggle_refresh(self) -> None:
+        self._set_selecting(not self._selecting, refresh=True)
+
     def on_list_view_selected(self, event: ListView.Selected) -> None:
         if not self._selecting:
             return  # e.g. a stray click while just watching
         item = event.item
         if isinstance(item, AccountItem):
-            self.app.do_switch(item.number)
+            if self._refresh_mode:
+                self.app.refresh_account(item.number)
+            else:
+                self.app.do_switch(item.number)
             self._set_selecting(False)  # stay here, keep watching
 
     def action_select_highlighted(self) -> None:

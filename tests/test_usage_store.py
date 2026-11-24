@@ -1348,6 +1348,16 @@ class TestReserve:
         clock.advance(CLAIM_TTL_S + 1)  # claim expired, entry still fresh
         assert store.reserve(["1"], IDENT, respect_plans=True) == {}
 
+    def test_force_beats_ttl_and_plan_but_not_claim_or_backoff(self, store, clock):
+        store.record({"1": FetchRecord(usage=USAGE)}, IDENT)
+        clock.advance(CLAIM_TTL_S + 1)  # claim expired; entry fresh, no plan due
+        store.set_poll_plan({"1": (clock.now + 3600.0, 300.0)}, IDENT)
+        assert store.reserve(["1"], IDENT, respect_plans=True) == {}
+        claims = store.reserve(["1"], IDENT, respect_plans=False, force=True)
+        assert set(claims) == {"1"}
+        # Live claim still wins over force: no double-fetch.
+        assert store.reserve(["1"], IDENT, respect_plans=False, force=True) == {}
+
     def test_respect_plans_waits_for_next_poll(self, store, clock):
         self._stale(store, clock)
         store.set_poll_plan({"1": (clock.now + 300.0, 300.0)}, IDENT)

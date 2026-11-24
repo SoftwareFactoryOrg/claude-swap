@@ -64,6 +64,7 @@ class CswapApp(App):
         self.source = SnapshotSource(switcher)
         self._store_only = False
         self._full_next = False
+        self._force_next: set[str] = set()
         self._normal_refreshing = False
         self._store_refreshing = False
         self._normal_started_at: float | None = None
@@ -112,11 +113,14 @@ class CswapApp(App):
             self._start_store_refresh()
         elif not self._normal_refreshing:
             full, self._full_next = self._full_next, False
-            self._start_normal_refresh(full=full)
+            force, self._force_next = self._force_next, set()
+            self._start_normal_refresh(full=full, force=force)
         else:
             self._start_store_refresh()
 
-    def _start_normal_refresh(self, *, full: bool) -> None:
+    def _start_normal_refresh(
+        self, *, full: bool, force: set[str] | None = None
+    ) -> None:
         if self._normal_refreshing:
             return
         self._normal_refreshing = True
@@ -124,7 +128,9 @@ class CswapApp(App):
         generation = self._next_refresh_generation()
         self._update_refresh_status()
         self.run_worker(
-            partial(self._refresh_blocking, generation, "normal", full, False),
+            partial(
+                self._refresh_blocking, generation, "normal", full, False, force
+            ),
             thread=True,
             group="refresh-normal",
             exit_on_error=False,
@@ -150,9 +156,14 @@ class CswapApp(App):
         return self._refresh_generation
 
     def _refresh_blocking(
-        self, generation: int, lane: str, full: bool, store_only: bool
+        self,
+        generation: int,
+        lane: str,
+        full: bool,
+        store_only: bool,
+        force: set[str] | None = None,
     ) -> None:
-        snap = self.source.take(full=full, store_only=store_only)
+        snap = self.source.take(full=full, store_only=store_only, force=force)
         self.call_from_thread(self._apply_snapshot, generation, lane, snap)
 
     def _apply_snapshot(
@@ -207,6 +218,12 @@ class CswapApp(App):
         if full:
             self._full_next = True
         self._tick()
+
+    def refresh_account(self, number: str) -> None:
+        """Force-refresh one account's usage now (queued if a pass is running)."""
+        self._force_next.add(number)
+        self._tick()
+        self.notify(f"Refreshing account {number}…", timeout=2)
 
     def set_store_only(self, value: bool) -> None:
         """Auto screen: the engine fetches, the poller only reads the store."""
@@ -403,6 +420,11 @@ class CswapApp(App):
         if isinstance(self.screen, WatchScreen):
             return
         self.push_screen(WatchScreen())
+
+    def action_open_watch_refresh(self) -> None:
+        if isinstance(self.screen, WatchScreen):
+            return
+        self.push_screen(WatchScreen(refresh_first=True))
 
     # -- theme --------------------------------------------------------------
 

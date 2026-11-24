@@ -39,11 +39,22 @@ class SnapshotSource:
         self._lock = threading.Lock()
 
     def take(
-        self, *, full: bool = False, store_only: bool = False
+        self,
+        *,
+        full: bool = False,
+        store_only: bool = False,
+        force: frozenset[str] | set[str] | None = None,
     ) -> AccountsSnapshot:
-        """Blocking snapshot pass; call from a thread worker."""
+        """Blocking snapshot pass; call from a thread worker.
+
+        ``force`` names accounts to refresh now, bypassing the serve TTL and
+        poll plan (backoff, dead-token and claim gates still apply).
+        """
         fetch: set[str] | None = set() if store_only else None
-        snap = self.switcher.accounts_snapshot(fetch=fetch)
+        if force:
+            snap = self.switcher.accounts_snapshot(fetch=fetch, force=set(force))
+        else:
+            snap = self.switcher.accounts_snapshot(fetch=fetch)
         with self._lock:
             snap = self._reconcile(snap)
             self._last = snap

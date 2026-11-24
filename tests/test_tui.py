@@ -121,11 +121,16 @@ class FakeSwitcher:
         )
         self.calls: list[tuple] = []
         self.fetch_sets: list[set[str] | None] = []
+        self.force_sets: list[set[str]] = []
 
     # -- surface the TUI consumes ------------------------------------------
 
-    def accounts_snapshot(self, fetch: set[str] | None = None) -> AccountsSnapshot:
+    def accounts_snapshot(
+        self, fetch: set[str] | None = None, force: set[str] | None = None
+    ) -> AccountsSnapshot:
         self.fetch_sets.append(fetch)
+        if force:
+            self.force_sets.append(set(force))
         return AccountsSnapshot(
             active_number=self.active,
             accounts=tuple(self._accounts),
@@ -218,7 +223,9 @@ class BlockingSnapshotSwitcher(FakeSwitcher):
         self.store_done = threading.Event()
         self.block_store = False
 
-    def accounts_snapshot(self, fetch: set[str] | None = None) -> AccountsSnapshot:
+    def accounts_snapshot(
+        self, fetch: set[str] | None = None, force: set[str] | None = None
+    ) -> AccountsSnapshot:
         self.fetch_sets.append(fetch)
         if fetch is None:
             self.normal_started.set()
@@ -1065,14 +1072,32 @@ class TestDashboard:
             await settle(pilot)
             assert fake.fetch_sets[-1] is None  # full on-demand pass
 
-    async def test_refresh_menu_entry_runs_full_refresh(self, tmp_path):
-        fake = FakeSwitcher([make_account(1, active=True)], tmp_path)
+    async def test_watch_r_force_refreshes_selected_account(self, tmp_path):
+        fake = FakeSwitcher(
+            [make_account(1, active=True), make_account(2)], tmp_path
+        )
+        app = make_app(fake)
+        async with app.run_test(size=(100, 32)) as pilot:
+            await settle(pilot)
+            await pilot.press("w")
+            await settle(pilot)
+            await pilot.press("r", "down", "enter")  # pick account 2
+            await settle(pilot)
+            assert {"2"} in fake.force_sets
+            assert {"1"} not in fake.force_sets
+
+    async def test_refresh_menu_entry_opens_armed_watch_picker(self, tmp_path):
+        fake = FakeSwitcher(
+            [make_account(1, active=True), make_account(2)], tmp_path
+        )
         app = make_app(fake)
         async with app.run_test(size=(100, 32)) as pilot:
             await settle(pilot)
             await menu_select(pilot, "refresh")
             await settle(pilot)
-            assert fake.fetch_sets[-1] is None  # full on-demand pass
+            await pilot.press("enter")  # cursor starts on the active account
+            await settle(pilot)
+            assert {"1"} in fake.force_sets
 
     async def test_add_token_via_menu_passes_assume_yes(self, tmp_path):
         fake = FakeSwitcher([make_account(1, active=True)], tmp_path)
