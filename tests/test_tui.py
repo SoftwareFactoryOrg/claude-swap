@@ -825,14 +825,15 @@ class TestDashboard:
                 "switch",
                 "watch",
                 "auto",
+                "refresh",
                 "add-menu",
                 "disable-menu",
                 "remove-menu",
                 "theme-menu",
                 "quit",
             ]
-            # nest into Add (index 3), then back out with escape
-            await pilot.press("down", "down", "down", "enter")
+            # nest into Add (index 4), then back out with escape
+            await pilot.press("down", "down", "down", "down", "enter")
             await pilot.pause()
             ids = [item.action_id for item in menu.query(MenuItem)]
             assert ids == ["add-login", "add-token", "back"]
@@ -1061,6 +1062,15 @@ class TestDashboard:
         async with app.run_test(size=(100, 32)) as pilot:
             await settle(pilot)
             await pilot.press("f")
+            await settle(pilot)
+            assert fake.fetch_sets[-1] is None  # full on-demand pass
+
+    async def test_refresh_menu_entry_runs_full_refresh(self, tmp_path):
+        fake = FakeSwitcher([make_account(1, active=True)], tmp_path)
+        app = make_app(fake)
+        async with app.run_test(size=(100, 32)) as pilot:
+            await settle(pilot)
+            await menu_select(pilot, "refresh")
             await settle(pilot)
             assert fake.fetch_sets[-1] is None  # full on-demand pass
 

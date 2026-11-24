@@ -46,7 +46,7 @@ class DashboardScreen(Screen):
         Binding("q", "app.quit", "Quit"),
         # Power shortcuts; the menu is the discoverable path.
         Binding("g", "app.open_auto", "Auto view", show=False),
-        Binding("f", "app.refresh_full", "Refresh usage", show=False),
+        Binding("f", "app.refresh_full", "Refresh usage"),
         Binding("j", "cursor_down", show=False),
         Binding("k", "cursor_up", show=False),
     ]
@@ -71,12 +71,13 @@ class DashboardScreen(Screen):
     # -- menu plumbing --------------------------------------------------------
 
     def _root_entries(self) -> MenuEntries:
-        # No "Refresh" entry: every view auto-refreshes, so a menu item would
-        # wrongly imply the user has to. `f` stays as a hidden escape hatch.
+        # Views auto-refresh on a poll; "Refresh usage" (also `f`) forces an
+        # immediate full pass instead of waiting for the next tick.
         return [
             ("Switch account…", "switch"),
             ("Watch accounts", "watch"),
             ("Auto-switch view", "auto"),
+            ("Refresh usage", "refresh"),
             ("Add account…", "add-menu"),
             ("Disable / enable account…", "disable-menu"),
             ("Remove account…", "remove-menu"),
@@ -161,6 +162,7 @@ class DashboardScreen(Screen):
             "switch": self.action_open_switch,
             "watch": app.action_open_watch,
             "auto": app.action_open_auto,
+            "refresh": app.action_refresh_full,
             "add-login": app.action_add_current,
             "add-token": app.action_add_token,
             "quit": app.exit,
