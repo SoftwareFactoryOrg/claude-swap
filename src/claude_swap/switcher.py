@@ -74,6 +74,7 @@ from claude_swap.printer import (
     ide_short_name,
     muted,
     warning,
+    yellowed,
 )
 from claude_swap.paths import (
     get_backup_root,
@@ -86,6 +87,7 @@ from claude_swap.paths import (
 from claude_swap.process_detection import get_running_instances
 from claude_swap import poll_policy
 from claude_swap.settings import load_settings, parse_model_names, settings_path
+from claude_swap.seat_status import SeatEntry, SeatStore
 from claude_swap.usage_store import (
     PARK_FAILURE_THRESHOLD,
     FetchRecord,
@@ -378,6 +380,7 @@ class ClaudeAccountSwitcher:
         self.lock_file = self.backup_dir / ".lock"
         self._logger = setup_logging(self.backup_dir, debug=debug)
         self._usage_store = UsageStore(self.backup_dir / "cache")
+        self._seat_store = SeatStore(self.backup_dir / "cache")
         # (settings mtime, (threshold, models)) — see _poll_policy_inputs.
         self._poll_inputs_cache: tuple[float | None, tuple[float, tuple[str, ...]]] | None = None
         self._poll_inputs_override: tuple[float, tuple[str, ...]] | None = None
@@ -1801,6 +1804,7 @@ class ClaudeAccountSwitcher:
             accounts_info, fetch=fetch, force=force
         )
         seq_data = self._get_sequence_data() or {}
+        seats = self._seat_entries(accounts_info)
         active_number: str | None = None
         accounts: list[AccountSnapshot] = []
         for num, email, org_name, org_uuid, is_active, _creds, alias in accounts_info:
@@ -1819,6 +1823,7 @@ class ClaudeAccountSwitcher:
                     usage=entries[n],
                     alias=alias,
                     disabled=self._disabled_from_data(seq_data, n),
+                    seat=seats[n].status or "",
                 )
             )
         return AccountsSnapshot(
@@ -1892,15 +1897,112 @@ class ClaudeAccountSwitcher:
         Excludes slots without usable stored backups and slots the user has
         disabled (``cswap disable``). Disabled slots stay managed and remain
         valid explicit ``cswap switch <num|email>`` targets — they are only
-        held out of automatic rotation and the usage-aware strategies.
+        held out of automatic rotation and the usage-aware strategies. Slots
+        whose organization seat is unassigned are held out the same way:
+        Claude Code refuses to run on them until the seat is restored.
         """
         data = self._get_sequence_data() or {}
+        unseated = self._unseated_from_data(data)
         return [
             str(num)
             for num in data.get("sequence", [])
             if self._account_is_switchable(str(num))
             and not self._disabled_from_data(data, str(num))
+            and str(num) not in unseated
         ]
+
+    # -- organization seat status ------------------------------------------
+
+    def _seat_entries(
+        self, accounts_info: list[tuple[int, str, str, str, bool, str, str]]
+    ) -> dict[str, SeatEntry]:
+        """Last known seat answer per slot (a file read, no network)."""
+        identities = {
+            str(info[0]): (info[1], info[3] or "") for info in accounts_info
+        }
+        try:
+            return self._seat_store.entries(identities)
+        except Exception as e:
+            self._logger.debug(f"Could not read seat status: {e}")
+            return {num: SeatEntry(status=None) for num in identities}
+
+    def _unseated_from_data(self, data: dict) -> set[str]:
+        """Slots whose last seat check said "unassigned", from loaded data."""
+        identities = {
+            str(num): (info.get("email", ""), info.get("organizationUuid", "") or "")
+            for num, info in data.get("accounts", {}).items()
+            if isinstance(info, dict)
+        }
+        try:
+            entries = self._seat_store.entries(identities)
+        except Exception as e:
+            self._logger.debug(f"Could not read seat status: {e}")
+            return set()
+        return {num for num, entry in entries.items() if entry.unassigned}
+
+    def unseated_account_numbers(self) -> list[str]:
+        """Managed slots whose organization seat is unassigned."""
+        data = self._get_sequence_data() or {}
+        unseated = self._unseated_from_data(data)
+        return [str(n) for n in data.get("sequence", []) if str(n) in unseated]
+
+    def _refresh_seat_status(
+        self,
+        accounts_info: list[tuple[int, str, str, str, bool, str, str]],
+        force: set[str] | None = None,
+    ) -> None:
+        """Ask the profile endpoint for each due slot's seat. Never raises.
+
+        Uses the access token already read for this pass and never refreshes
+        one: a slot whose token has expired keeps its last answer until the
+        usage path or keepalive renews the login. The answer is recorded only
+        when the profile's own email and organization match the slot, so a
+        credential that drifted to another account cannot mislabel it.
+        """
+        try:
+            tokens: dict[str, str] = {}
+            identities: dict[str, tuple[str, str]] = {}
+            for num, email, _org_name, org_uuid, _active, creds, _alias in accounts_info:
+                if not creds or looks_like_api_key(creds):
+                    continue
+                oauth_data = oauth.extract_oauth_data(creds)
+                if not oauth_data or not oauth_data.get("accessToken"):
+                    continue
+                if oauth.is_oauth_token_expired(oauth_data.get("expiresAt")):
+                    continue
+                tokens[str(num)] = oauth_data["accessToken"]
+                identities[str(num)] = (email, org_uuid or "")
+            if not tokens:
+                return
+            due = self._seat_store.claim(
+                list(tokens), identities, force=force or ()
+            )
+            if not due:
+                return
+
+            def check(idx_num: tuple[int, str]) -> tuple[str, dict | None]:
+                idx, num = idx_num
+                if idx and _FETCH_STAGGER_S:
+                    time.sleep(idx * _FETCH_STAGGER_S)
+                return num, oauth.fetch_seat_status(tokens[num])
+
+            with ThreadPoolExecutor() as executor:
+                answers = dict(executor.map(check, enumerate(due)))
+            results: dict[str, dict] = {}
+            for num, answer in answers.items():
+                if not answer:
+                    continue
+                email, org_uuid = identities[num]
+                got_email = answer.get("email")
+                got_org = answer.get("organizationUuid")
+                if not got_email or got_email.lower() != email.lower():
+                    continue
+                if org_uuid and got_org and got_org != org_uuid:
+                    continue
+                results[num] = answer
+            self._seat_store.record(results, identities)
+        except Exception as e:
+            self._logger.debug(f"Seat status refresh failed: {e}")
 
     @staticmethod
     def _disabled_from_data(data: dict, account_num: str) -> bool:
@@ -5202,6 +5304,12 @@ class ClaudeAccountSwitcher:
                 ):
                     sentinels[num] = USAGE_RELOGIN_REQUIRED
 
+        # Seat checks ride every pass that may use the network (a store-only
+        # pass passes an empty ``fetch`` and no ``force``), on their own
+        # ten-minute clock and their own file — never the usage table's.
+        if fetch is None or fetch or force:
+            self._refresh_seat_status(accounts_info, force)
+
         return {
             num: with_sentinel(entries[num], sentinels.get(num))
             for num in info_by_num
@@ -5445,11 +5553,13 @@ class ClaudeAccountSwitcher:
         Never raises on network failure.
         """
         data = self._get_sequence_data() or {}
+        unseated = self._unseated_from_data(data)
         others = [
             str(n) for n in data.get("sequence", [])
             if str(n) != str(current_num)
             and self._account_is_switchable(str(n))
             and not self._disabled_from_data(data, str(n))
+            and str(n) not in unseated
         ]
         if not others:
             return None, "none"
@@ -5600,6 +5710,7 @@ class ClaudeAccountSwitcher:
         active_num: int | None = None
         accounts = []
         seq_data = self._get_sequence_data() or {}
+        seats = self._seat_entries(accounts_info)
         now = self._usage_store.clock()
         for num, email, org_name, org_uuid, is_active, creds, alias in accounts_info:
             if is_active:
@@ -5623,6 +5734,7 @@ class ClaudeAccountSwitcher:
                     alias=alias,
                     disabled=self._disabled_from_data(seq_data, str(num)),
                     login_expires_at=oauth.login_expires_at_iso(creds),
+                    seat=seats[str(num)].status,
                 )
             )
         payload = {
@@ -5678,6 +5790,7 @@ class ClaudeAccountSwitcher:
             return self._build_list_payload(accounts_info, entries)
 
         seq_data = self._get_sequence_data() or {}
+        seats = self._seat_entries(accounts_info)
         print(bolded("Accounts:"))
         for i, (num, email, org_name, org_uuid, is_active, _, alias) in enumerate(accounts_info):
             tag = self._get_display_tag(email, org_name, org_uuid)
@@ -5687,6 +5800,11 @@ class ClaudeAccountSwitcher:
                 markers += f" {bold_accent('(active)')}"
             if self._disabled_from_data(seq_data, str(num)):
                 markers += f" {muted('(disabled)')}"
+            seat = seats[str(num)].status
+            if seat == "unassigned":
+                markers += f" {yellowed('(seat unassigned)')}"
+            elif seat == "assigned":
+                markers += f" {muted('(seat assigned)')}"
             print(f"  {num}: {label} {muted(f'[{tag}]')}{markers}")
             for line in _usage_entry_lines(entries[str(num)]):
                 print(f"     {line}")
@@ -6210,6 +6328,7 @@ class ClaudeAccountSwitcher:
 
         next_account: str | None = None
         skipped_exhausted: list[str] = []
+        unseated = self._unseated_from_data(data)
         for offset in range(1, len(sequence)):
             candidate = str(sequence[(current_index + offset) % len(sequence)])
             if self._disabled_from_data(data, candidate):
@@ -6217,6 +6336,14 @@ class ClaudeAccountSwitcher:
                     warnings.append(f"Skipped Account-{candidate} (disabled)")
                 else:
                     print(f"{accent('Skipping')} Account-{candidate} (disabled)")
+                continue
+            if candidate in unseated:
+                if json_output:
+                    warnings.append(f"Skipped Account-{candidate} (seat unassigned)")
+                else:
+                    print(
+                        f"{accent('Skipping')} Account-{candidate} (seat unassigned)"
+                    )
                 continue
             if not self._account_is_switchable(candidate):
                 if json_output:

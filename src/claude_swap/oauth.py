@@ -324,6 +324,45 @@ def fetch_oauth_profile(access_token: str) -> dict | None:
     }
 
 
+def fetch_seat_status(access_token: str) -> dict | None:
+    """Ask the profile endpoint whether this login holds an organization seat.
+
+    Returns ``{"email", "organizationUuid", "seatTier", "organizationType"}``
+    or None on any failure. ``seatTier`` is the server's raw value:
+    ``"unassigned"`` for a team member whose seat was removed, a tier name for
+    one with a seat, None for a personal plan (see ``seat_status``). Separate
+    from ``fetch_oauth_profile`` on purpose: that one is the identity oracle
+    with a strict contract; this one only reads the organization block. Never
+    refreshes the token and must not be called while a lock is held.
+    """
+    url = "https://api.anthropic.com/api/oauth/profile"
+    headers = {
+        "Authorization": f"Bearer {access_token}",
+        "Content-Type": "application/json",
+        "User-Agent": "claude-swap/1.0",
+    }
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            data = json.loads(resp.read().decode())
+    except Exception as e:
+        _logger.debug("Seat status fetch failed: %r", e)
+        return None
+    organization = data.get("organization") if isinstance(data, dict) else None
+    if not isinstance(organization, dict):
+        return None
+    account = data.get("account")
+    email = account.get("email") if isinstance(account, dict) else None
+    org_uuid = organization.get("uuid")
+    seat_tier = organization.get("seat_tier")
+    org_type = organization.get("organization_type")
+    return {
+        "email": email if isinstance(email, str) else None,
+        "organizationUuid": org_uuid if isinstance(org_uuid, str) else None,
+        "seatTier": seat_tier if isinstance(seat_tier, str) else None,
+        "organizationType": org_type if isinstance(org_type, str) else None,
+    }
+
 
 def build_token_status(credentials: str) -> str | None:
     """Return a short debug summary of stored OAuth token state."""

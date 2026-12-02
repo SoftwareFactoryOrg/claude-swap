@@ -140,6 +140,9 @@ class AccountSnapshot:
     usage: UsageEntry
     alias: str = ""
     disabled: bool = False  # held out of auto-rotation (still a valid explicit target)
+    # Organization seat: "assigned" | "unassigned" | "" (personal plan, API
+    # key, or not checked yet). See ``seat_status``.
+    seat: str = ""
 
     @property
     def display_tag(self) -> str:

@@ -573,6 +573,23 @@ def block_real_oauth_profile_fetch(request, monkeypatch):
     yield
 
 
+@pytest.fixture(autouse=True)
+def block_real_seat_status_fetch(request, monkeypatch):
+    """Safety net: no test may make a live seat-status request.
+
+    Every collect pass that may use the network asks the profile endpoint for
+    each due slot's seat (``_refresh_seat_status``). Stub the fetch to ``None``
+    ("no answer", which records nothing) so the suite stays hermetic;
+    ``@pytest.mark.no_seat_status_fake`` opts out for the tests that mock
+    ``urlopen`` beneath it.
+    """
+    if request.node.get_closest_marker("no_seat_status_fake"):
+        yield
+        return
+    monkeypatch.setattr("claude_swap.oauth.fetch_seat_status", lambda token: None)
+    yield
+
+
 @pytest.fixture
 def temp_home(tmp_path: Path):
     """Create a temporary home directory for testing."""

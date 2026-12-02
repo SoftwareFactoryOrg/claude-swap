@@ -160,6 +160,16 @@ def usage_rows(
     return rows
 
 
+def _append_seat(
+    text: Text, acc: AccountSnapshot, palette: Palette, *, gap: str
+) -> None:
+    """Organization seat marker; nothing for accounts with no seat concept."""
+    if acc.seat == "unassigned":
+        text.append(f"{gap}✗ seat unassigned", style=f"bold {palette.sev_crit}")
+    elif acc.seat == "assigned":
+        text.append(f"{gap}seat assigned", style=palette.sev_ok)
+
+
 def account_card_text(
     acc: AccountSnapshot,
     width: int,
@@ -183,6 +193,7 @@ def account_card_text(
         text.append("   ● active", style=f"bold {palette.accent}")
     if acc.disabled:
         text.append("   (disabled)", style=palette.muted)
+    _append_seat(text, acc, palette, gap="   ")
     age = data.format_age(acc.usage.age_s)
     if age:
         text.append(f"   {age}", style=palette.muted)
@@ -260,6 +271,7 @@ def mini_account_text(
     text.append(f"  [{acc.display_tag}]", style=palette.muted)
     if acc.disabled:
         text.append("  (disabled)", style=palette.muted)
+    _append_seat(text, acc, palette, gap="  ")
     text.append("   ")
 
     sentinel = acc.usage.sentinel
