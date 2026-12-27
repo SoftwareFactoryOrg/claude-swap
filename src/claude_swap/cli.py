@@ -59,6 +59,8 @@ _SUBCOMMAND_FLAGS = {
     "rm": "--remove-account",
     "disable": "--disable-account",
     "enable": "--enable-account",
+    "share": "--share-account",
+    "unshare": "--unshare-account",
     "export": "--export",
     "import": "--import",
     "import-usage": "--import-usage",
@@ -1047,6 +1049,8 @@ Commands:
   %(prog)s remove <num|email>         remove an account
   %(prog)s disable <num|email>        hold an account out of auto-rotation
   %(prog)s enable <num|email>         return a disabled account to rotation
+  %(prog)s share <num|email>          other machines hold this login: never refresh it here
+  %(prog)s unshare <num|email>        let cswap refresh it again
   %(prog)s run <num|email> [-- ...]   run as an account, this terminal only
   %(prog)s run                        run the current dir's mapped account
   %(prog)s map <num|email> [path]     map a directory to an account
@@ -1231,6 +1235,12 @@ The original flag spellings (%(prog)s --switch, %(prog)s --list, ...) keep worki
         help=argparse.SUPPRESS,
     )
     group.add_argument(
+        "--share-account", metavar="NUM|EMAIL", help=argparse.SUPPRESS
+    )
+    group.add_argument(
+        "--unshare-account", metavar="NUM|EMAIL", help=argparse.SUPPRESS
+    )
+    group.add_argument(
         "--list",
         action="store_true",
         help=argparse.SUPPRESS,
@@ -1318,6 +1328,8 @@ The original flag spellings (%(prog)s --switch, %(prog)s --list, ...) keep worki
         or args.remove_account is not None
         or args.disable_account is not None
         or args.enable_account is not None
+        or args.share_account is not None
+        or args.unshare_account is not None
         or args.switch_to is not None
         or args.export is not None
         or args.import_ is not None
@@ -1421,6 +1433,10 @@ The original flag spellings (%(prog)s --switch, %(prog)s --list, ...) keep worki
             switcher.set_account_disabled(args.disable_account, True)
         elif args.enable_account is not None:
             switcher.set_account_disabled(args.enable_account, False)
+        elif args.share_account is not None:
+            switcher.set_account_shared(args.share_account, True)
+        elif args.unshare_account is not None:
+            switcher.set_account_shared(args.unshare_account, False)
         elif args.list:
             payload = switcher.list_accounts(
                 show_token_status=args.token_status,

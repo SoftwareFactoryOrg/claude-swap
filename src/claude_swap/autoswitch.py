@@ -79,6 +79,8 @@ _SYSTEMIC_MESSAGES = {
                         "keychain or fix the file, then retry; "
                         "`cswap unclaimed` inspects it",
     "consume-busy": "another cswap surface holds the slot — retries next pass",
+    "fleet-shared": "this login is shared with other machines — cswap won't "
+                    "refresh it (`cswap unshare` to release)",
 }
 # Insertion order IS the precedence order, so the remedy and its rank cannot
 # drift apart.

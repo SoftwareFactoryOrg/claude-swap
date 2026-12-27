@@ -193,6 +193,10 @@ ERROR_NOTES = {
     "consume-busy": (
         "another cswap surface holds the slot — retries next pass"
     ),
+    "fleet-shared": (
+        "this login is shared with other machines — cswap won't refresh it "
+        "(`cswap unshare` to release)"
+    ),
     "stash-unreadable": (
         "this slot's stashed successor is unreadable — unlock the keychain "
         "or fix the file, then retry; `cswap unclaimed` inspects it"
@@ -2024,6 +2028,33 @@ class ClaudeAccountSwitcher:
             if self._disabled_from_data(data, str(num))
         ]
 
+    def set_account_shared(self, identifier: str, shared: bool) -> None:
+        """Mark the slot's current refresh token as held by other machines.
+
+        cswap then never POSTs that token (refreshing rotates it and kills the
+        copies elsewhere, e.g. the fleet's after a login push). Bound to the
+        token's fingerprint: any new login for the slot lifts it.
+        """
+        if not self.sequence_file.exists():
+            raise ConfigError("No accounts are managed yet")
+        account_num, email, _ = self.resolve_account(identifier)
+        data = self._get_sequence_data() or {}
+        record = data.get("accounts", {}).get(account_num)
+        if not record:
+            raise AccountNotFoundError(f"Account-{account_num} does not exist")
+        if shared:
+            creds = self._read_account_credentials(account_num, email)
+            fp = oauth.credential_fingerprint(creds) if creds else None
+            if not fp:
+                raise ConfigError(f"Account-{account_num} has no stored refresh token")
+            record["sharedFp"] = fp
+        else:
+            record.pop("sharedFp", None)
+        data["lastUpdated"] = get_timestamp()
+        self._write_json(self.sequence_file, data)
+        verb = "Shared" if shared else "Unshared"
+        print(f"{accent(verb)} Account-{account_num} ({email}).")
+
     def set_account_disabled(self, identifier: str, disabled: bool) -> None:
         """Hold an account out of rotation (``disabled=True``) or return it.
 
@@ -2437,6 +2468,30 @@ class ClaudeAccountSwitcher:
             # shape: the server just rejected these exact bytes), this
             # never fires and the POST proceeds.
             return oauth.RefreshOutcome(refresh_input, None, None, consumed_fp)
+
+        # A generation already struck dead (invalid_grant) is spent: POSTing
+        # it again only re-learns the verdict, once per pass, forever. A new
+        # credential has a different fingerprint, so token_dead() releases it.
+        try:
+            record = (self._get_sequence_data() or {}).get("accounts", {}).get(
+                account_num, {}
+            )
+            # `cswap share`: other machines hold this exact refresh token, so
+            # rotating it here would kill their copy. Bound to the fingerprint,
+            # so a re-login or a new generation releases it by itself.
+            if record.get("sharedFp") and record["sharedFp"] == consumed_fp:
+                return oauth.RefreshOutcome(None, "fleet-shared", None, consumed_fp)
+            org = record.get("organizationUuid", "") or ""
+            entry = self._usage_store.entries({account_num: (email, org)}).get(
+                account_num
+            )
+            known_dead = bool(entry and entry.token_dead(stored_fp=consumed_fp))
+        except Exception:
+            known_dead = False  # local read failed: degrade to the old POST
+        if known_dead:
+            return oauth.RefreshOutcome(
+                None, "invalid_grant", None, consumed_fp
+            )
 
         result = oauth.try_refresh_oauth_credentials(refresh_input)
         if result.error is not None or not result.credentials:

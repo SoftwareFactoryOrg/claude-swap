@@ -9770,6 +9770,38 @@ class TestConsumeGate:
         assert result.credentials == self._NEW
         assert s._read_account_credentials("1", "test@example.com") == self._NEW
 
+    def test_gate_does_not_repost_a_generation_struck_dead(
+        self, temp_home: Path, sample_sequence_data: dict
+    ):
+        """A fingerprint already struck invalid_grant must not be POSTed
+        again (account 79 was re-POSTed 13 times in two days)."""
+        from types import SimpleNamespace
+        s = self._switcher(sample_sequence_data)
+        s._write_account_credentials("1", "test@example.com", self._OLD)
+        dead = SimpleNamespace(token_dead=lambda stored_fp=None: True)
+        with patch.object(s._usage_store, "entries", return_value={"1": dead}), \
+             patch("claude_swap.oauth.try_refresh_oauth_credentials") as post:
+            result = s.consume_backup_grant("1", "test@example.com", self._OLD)
+        post.assert_not_called()
+        assert result.error == "invalid_grant" and result.consumed_fp
+
+    def test_shared_slot_is_never_refreshed_until_relogin(
+        self, temp_home: Path, sample_sequence_data: dict
+    ):
+        s = self._switcher(sample_sequence_data)
+        s._write_account_credentials("1", "test@example.com", self._OLD)
+        s.set_account_shared("1", True)
+        with patch("claude_swap.oauth.try_refresh_oauth_credentials") as post:
+            result = s.consume_backup_grant("1", "test@example.com", self._OLD)
+        post.assert_not_called()
+        assert result.error == "fleet-shared"
+        # a new login (different fingerprint) releases the hold by itself
+        s._write_account_credentials("1", "test@example.com", self._NEW)
+        with patch("claude_swap.oauth.try_refresh_oauth_credentials",
+                   return_value=oauth.RefreshOutcome(self._NEW, None)) as post:
+            s.consume_backup_grant("1", "test@example.com", self._NEW)
+        post.assert_called_once()
+
     def test_gate_cas_persist_detects_racing_writer(
         self, temp_home: Path, sample_sequence_data: dict
     ):
