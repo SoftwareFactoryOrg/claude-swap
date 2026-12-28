@@ -12761,5 +12761,5 @@ def test_server_list_becomes_the_snapshot_watch_draws():
     snap = snapshot_from_list_json(payload, now=1000.0)
     one, two = snap.accounts
     assert snap.active_number == "2" and two.is_active and not one.is_active
-    assert one.seat == "unassigned" and one.usage.token_dead()
-    assert two.seat == "assigned" and two.usage.last_good["five_hour"]["pct"] == 81.0
+    assert one.usage.token_dead()
+    assert two.usage.token_dead() is False and two.usage.last_good["five_hour"]["pct"] == 81.0

@@ -823,7 +823,10 @@ def snapshot_from_list_json(payload: dict, now: float | None = None):
     from claude_swap.models import AccountSnapshot, AccountsSnapshot
     from claude_swap.usage_store import UsageEntry
 
+    import dataclasses
+
     now = time.time() if now is None else now
+    snapshot_fields = {f.name for f in dataclasses.fields(AccountSnapshot)}
     accounts = []
     active = payload.get("activeAccountNumber")
     for a in payload.get("accounts", []):
@@ -844,7 +847,8 @@ def snapshot_from_list_json(payload: dict, now: float | None = None):
             auth_dead_strikes=1 if status == "relogin_required" else 0,
         )
         num = str(a.get("number"))
-        accounts.append(AccountSnapshot(
+        plan = a.get("plan") or {}
+        kwargs = dict(
             number=num,
             email=a.get("email", ""),
             org_name=a.get("organizationName", "") or "",
@@ -854,8 +858,15 @@ def snapshot_from_list_json(payload: dict, now: float | None = None):
             switchable=False,
             usage=entry,
             alias=a.get("alias", "") or "",
-            seat=(a.get("plan") or {}).get("seat") or "",
-        ))
+        )
+        # The seat lives in `seat` on one line of cswap and in the stored plan
+        # record (`subscription_plan`, whose `seatTier` the card reads) on the
+        # other; fill whichever this build has.
+        if "seat" in snapshot_fields:
+            kwargs["seat"] = plan.get("seat") or ""
+        if "subscription_plan" in snapshot_fields:
+            kwargs["subscription_plan"] = plan or None
+        accounts.append(AccountSnapshot(**kwargs))
     return AccountsSnapshot(
         active_number=str(active) if active is not None else None,
         accounts=tuple(accounts),
