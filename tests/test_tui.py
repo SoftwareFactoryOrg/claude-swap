@@ -1095,7 +1095,8 @@ class TestDashboard:
         from claude_swap.tui.widgets import AccountItem
 
         payload = {"activeAccountNumber": 7, "accounts": [
-            {"number": 7, "email": "srv@x.com", "plan": {"seat": "unassigned"},
+            {"number": 7, "email": "srv@x.com", "plan": {"seat": "unassigned", "seatTier": "unassigned",
+                      "tier": "default_raven", "organizationType": "claude_team"},
              "usageStatus": "relogin_required"},
         ]}
         monkeypatch.setenv(transfer.SEND_HOST_ENV, "me@host")

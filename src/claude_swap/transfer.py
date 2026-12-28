@@ -875,7 +875,7 @@ def snapshot_from_list_json(payload: dict, now: float | None = None):
         if "seat" in snapshot_fields:
             kwargs["seat"] = plan.get("seat") or ""
         if "subscription_plan" in snapshot_fields:
-            kwargs["subscription_plan"] = _plan_record(plan, now) if plan else None
+            kwargs["subscription_plan"] = _plan_record(plan, now) if plan.get("tier") else None
         accounts.append(AccountSnapshot(**kwargs))
     return AccountsSnapshot(
         active_number=str(active) if active is not None else None,
