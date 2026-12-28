@@ -449,6 +449,12 @@ class CswapApp(App):
             return
         self.push_screen(WatchScreen())
 
+    def action_open_server(self) -> None:
+        from claude_swap.tui.dashboard import ServerScreen
+
+        if not isinstance(self.screen, ServerScreen):
+            self.push_screen(ServerScreen())
+
     def action_open_watch_refresh(self) -> None:
         if isinstance(self.screen, WatchScreen):
             return

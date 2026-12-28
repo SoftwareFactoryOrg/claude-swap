@@ -12746,3 +12746,17 @@ class TestSendAccount:
             with pytest.raises(transfer.TransferError):
                 transfer.send_account(s, "1", "me@host")
         shared.assert_not_called()
+
+
+def test_format_server_list_shows_seat_usage_and_active():
+    from claude_swap.transfer import format_server_list
+    payload = {"activeAccountNumber": 2, "accounts": [
+        {"number": 1, "email": "a@x.com", "plan": {"seat": "unassigned"},
+         "usageStatus": "unavailable", "usageError": "http-429"},
+        {"number": 2, "email": "b@x.com", "plan": {"seat": "assigned"},
+         "usageStatus": "ok",
+         "usage": {"fiveHour": {"pct": 81.0}, "sevenDay": {"pct": 12.0}}},
+    ]}
+    one, two = format_server_list(payload)
+    assert "unassigned" in one and "http-429" in one and not one.startswith("●")
+    assert two.startswith("●") and "81%" in two and "12%" in two and "ok" in two

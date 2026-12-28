@@ -794,3 +794,43 @@ def send_account(switcher: ClaudeAccountSwitcher, account: str, host: str) -> No
         )
     switcher.set_account_shared(num, True)
     print(f"Sent Account-{num} ({email}) to {host}; this machine will no longer refresh it.")
+
+
+def fetch_server_list(host: str) -> dict:
+    """``cswap list --json`` of the server, read over ssh (read-only)."""
+    if not host:
+        raise TransferError(f"no server set — export {SEND_HOST_ENV}=user@host")
+    try:
+        proc = subprocess.run(
+            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host,
+             "~/.local/bin/cswap list --json"],
+            capture_output=True, text=True, timeout=60,
+        )
+        payload = json.loads(proc.stdout)
+    except (OSError, subprocess.TimeoutExpired, ValueError) as e:
+        raise TransferError(f"could not read {host}: {type(e).__name__}")
+    if proc.returncode != 0 or not isinstance(payload.get("accounts"), list):
+        raise TransferError(f"{host} returned no account list")
+    return payload
+
+
+def format_server_list(payload: dict) -> list[str]:
+    """One line per server account: slot, seat, 5h, 7d, state."""
+    active = payload.get("activeAccountNumber")
+    lines = []
+    for a in payload.get("accounts", []):
+        usage = a.get("usage") or {}
+        five = (usage.get("fiveHour") or {}).get("pct")
+        seven = (usage.get("sevenDay") or {}).get("pct")
+        pct = lambda v: "  —" if v is None else f"{v:3.0f}%"
+        seat = (a.get("plan") or {}).get("seat") or "—"
+        if a.get("usageStatus") == "ok":
+            state = "ok"
+        else:
+            state = str(a.get("usageError") or a.get("usageStatus") or "?")
+        mark = "●" if a.get("active") or a.get("number") == active else " "
+        lines.append(
+            f"{mark} {a.get('number'):>3}  {a.get('email', ''):<32} "
+            f"{seat:<10} 5h {pct(five)}  7d {pct(seven)}  {state}"
+        )
+    return lines

@@ -80,6 +80,7 @@ class DashboardScreen(Screen):
             ("Refresh account usage…", "refresh"),
             ("Add account…", "add-menu"),
             ("Disable / enable account…", "disable-menu"),
+            ("Server view", "server"),
             ("Send account to server…", "send-menu"),
             ("Remove account…", "remove-menu"),
             ("Theme…", "theme-menu"),
@@ -173,6 +174,7 @@ class DashboardScreen(Screen):
             "watch": app.action_open_watch,
             "auto": app.action_open_auto,
             "refresh": app.action_open_watch_refresh,
+            "server": app.action_open_server,
             "add-login": app.action_add_current,
             "add-token": app.action_add_token,
             "quit": app.exit,
@@ -343,6 +345,56 @@ class SwitchScreen(AccountListScreen):
 
     def action_back(self) -> None:
         self.app.pop_screen()
+
+
+class ServerScreen(Screen):
+    """Read-only, near-live view of the server's accounts (``cswap list --json``
+    over ssh, every 60 s): seat, usage and which one is active there."""
+
+    BINDINGS = [
+        Binding("r", "reload", "Reload"),
+        Binding("escape,q", "app.pop_screen", "Back"),
+    ]
+    _EVERY_S = 60
+
+    app: "CswapApp"
+
+    def compose(self) -> ComposeResult:
+        yield Static("server view", id="server-title")
+        yield Static("loading…", id="server-body")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.action_reload()
+        self.set_interval(self._EVERY_S, self.action_reload)
+
+    def action_reload(self) -> None:
+        self.run_worker(self._load, thread=True, group="server", exclusive=True,
+                        exit_on_error=False)
+
+    def _load(self) -> None:
+        import os
+        import time
+
+        from claude_swap.transfer import (
+            SEND_HOST_ENV, TransferError, fetch_server_list, format_server_list,
+        )
+
+        host = os.environ.get(SEND_HOST_ENV, "")
+        try:
+            lines = format_server_list(fetch_server_list(host))
+            self._last_good = (time.time(), lines)
+            title, body = f"server view · {host} · updated just now", "\n".join(lines) or "no accounts on the server yet"
+        except TransferError as e:
+            good = getattr(self, "_last_good", None)
+            age = f" (last good {int(time.time() - good[0])}s ago)" if good else ""
+            title = f"server view · {host or 'no server set'} · {e}{age}"
+            body = "\n".join(good[1]) if good else ""
+        self.app.call_from_thread(self._show, title, body)
+
+    def _show(self, title: str, body: str) -> None:
+        self.query_one("#server-title", Static).update(title)
+        self.query_one("#server-body", Static).update(body)
 
 
 class WatchScreen(AccountListScreen):
