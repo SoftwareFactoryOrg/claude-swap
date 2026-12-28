@@ -1088,6 +1088,28 @@ class TestDashboard:
             assert {"2"} in fake.force_sets
             assert {"1"} not in fake.force_sets
 
+    async def test_server_view_draws_the_servers_accounts_as_watch_cards(
+        self, tmp_path, monkeypatch
+    ):
+        from claude_swap import transfer
+        from claude_swap.tui.widgets import AccountItem
+
+        payload = {"activeAccountNumber": 7, "accounts": [
+            {"number": 7, "email": "srv@x.com", "plan": {"seat": "unassigned"},
+             "usageStatus": "relogin_required"},
+        ]}
+        monkeypatch.setenv(transfer.SEND_HOST_ENV, "me@host")
+        monkeypatch.setattr(transfer, "fetch_server_list", lambda host: payload)
+        fake = FakeSwitcher([make_account(1, active=True)], tmp_path)
+        app = make_app(fake)
+        async with app.run_test(size=(100, 32)) as pilot:
+            await settle(pilot)
+            await menu_select(pilot, "server")
+            await settle(pilot)
+            await pilot.pause()
+            items = list(app.screen.query(AccountItem))
+            assert [i.number for i in items] == ["7"]
+
     async def test_refresh_menu_entry_opens_armed_watch_picker(self, tmp_path):
         fake = FakeSwitcher(
             [make_account(1, active=True), make_account(2)], tmp_path

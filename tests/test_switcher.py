@@ -12748,15 +12748,18 @@ class TestSendAccount:
         shared.assert_not_called()
 
 
-def test_format_server_list_shows_seat_usage_and_active():
-    from claude_swap.transfer import format_server_list
+def test_server_list_becomes_the_snapshot_watch_draws():
+    from claude_swap.transfer import snapshot_from_list_json
     payload = {"activeAccountNumber": 2, "accounts": [
         {"number": 1, "email": "a@x.com", "plan": {"seat": "unassigned"},
-         "usageStatus": "unavailable", "usageError": "http-429"},
+         "usageStatus": "relogin_required"},
         {"number": 2, "email": "b@x.com", "plan": {"seat": "assigned"},
          "usageStatus": "ok",
-         "usage": {"fiveHour": {"pct": 81.0}, "sevenDay": {"pct": 12.0}}},
+         "usage": {"fiveHour": {"pct": 81.0, "resetsAt": "2030-01-01T00:00:00+00:00"},
+                   "sevenDay": {"pct": 12.0, "resetsAt": "2030-01-02T00:00:00+00:00"}}},
     ]}
-    one, two = format_server_list(payload)
-    assert "unassigned" in one and "http-429" in one and not one.startswith("●")
-    assert two.startswith("●") and "81%" in two and "12%" in two and "ok" in two
+    snap = snapshot_from_list_json(payload, now=1000.0)
+    one, two = snap.accounts
+    assert snap.active_number == "2" and two.is_active and not one.is_active
+    assert one.seat == "unassigned" and one.usage.token_dead()
+    assert two.seat == "assigned" and two.usage.last_good["five_hour"]["pct"] == 81.0

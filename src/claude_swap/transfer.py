@@ -814,23 +814,50 @@ def fetch_server_list(host: str) -> dict:
     return payload
 
 
-def format_server_list(payload: dict) -> list[str]:
-    """One line per server account: slot, seat, 5h, 7d, state."""
+def snapshot_from_list_json(payload: dict, now: float | None = None):
+    """The server's ``cswap list --json`` as the same snapshot the Watch screen
+    draws, so the server's accounts render with the identical cards."""
+    import time
+
+    from claude_swap.json_output import usage_from_json
+    from claude_swap.models import AccountSnapshot, AccountsSnapshot
+    from claude_swap.usage_store import UsageEntry
+
+    now = time.time() if now is None else now
+    accounts = []
     active = payload.get("activeAccountNumber")
-    lines = []
     for a in payload.get("accounts", []):
-        usage = a.get("usage") or {}
-        five = (usage.get("fiveHour") or {}).get("pct")
-        seven = (usage.get("sevenDay") or {}).get("pct")
-        pct = lambda v: "  —" if v is None else f"{v:3.0f}%"
-        seat = (a.get("plan") or {}).get("seat") or "—"
-        if a.get("usageStatus") == "ok":
-            state = "ok"
+        status = a.get("usageStatus")
+        if status == "ok":
+            raw, age = a.get("usage"), 0.0
         else:
-            state = str(a.get("usageError") or a.get("usageStatus") or "?")
-        mark = "●" if a.get("active") or a.get("number") == active else " "
-        lines.append(
-            f"{mark} {a.get('number'):>3}  {a.get('email', ''):<32} "
-            f"{seat:<10} 5h {pct(five)}  7d {pct(seven)}  {state}"
+            raw, age = a.get("lastGoodUsage"), a.get("lastGoodAgeSeconds")
+        try:
+            last_good = usage_from_json(raw) if raw else None
+        except ValueError:
+            last_good = None
+        entry = UsageEntry(
+            last_good=last_good,
+            age_s=age if last_good else None,
+            fetched_at=(now - age) if last_good and age is not None else None,
+            last_error=a.get("usageError"),
+            auth_dead_strikes=1 if status == "relogin_required" else 0,
         )
-    return lines
+        num = str(a.get("number"))
+        accounts.append(AccountSnapshot(
+            number=num,
+            email=a.get("email", ""),
+            org_name=a.get("organizationName", "") or "",
+            org_uuid=a.get("organizationUuid", "") or "",
+            is_active=bool(a.get("active")) or a.get("number") == active,
+            kind="oauth",
+            switchable=False,
+            usage=entry,
+            alias=a.get("alias", "") or "",
+            seat=(a.get("plan") or {}).get("seat") or "",
+        ))
+    return AccountsSnapshot(
+        active_number=str(active) if active is not None else None,
+        accounts=tuple(accounts),
+        taken_at=now,
+    )

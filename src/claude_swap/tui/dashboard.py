@@ -347,24 +347,22 @@ class SwitchScreen(AccountListScreen):
         self.app.pop_screen()
 
 
-class ServerScreen(Screen):
-    """Read-only, near-live view of the server's accounts (``cswap list --json``
-    over ssh, every 60 s): seat, usage and which one is active there."""
+class ServerScreen(AccountListScreen):
+    """Read-only mirror of the Watch screen for the server's accounts
+    (``cswap list --json`` over ssh, every 60 s): the same cards — seat,
+    usage bars, re-login needed — and which account is active there."""
 
     BINDINGS = [
         Binding("r", "reload", "Reload"),
+        Binding("down,j", "cursor_down", show=False),
+        Binding("up,k", "cursor_up", show=False),
         Binding("escape,q", "app.pop_screen", "Back"),
     ]
     _EVERY_S = 60
 
-    app: "CswapApp"
-
-    def compose(self) -> ComposeResult:
-        yield Static("server view", id="server-title")
-        yield Static("loading…", id="server-body")
-        yield Footer()
-
     def on_mount(self) -> None:
+        # Deliberately not super().on_mount(): that follows the local snapshot.
+        self.query_one("#accounts", ListView).focus()
         self.action_reload()
         self.set_interval(self._EVERY_S, self.action_reload)
 
@@ -377,24 +375,28 @@ class ServerScreen(Screen):
         import time
 
         from claude_swap.transfer import (
-            SEND_HOST_ENV, TransferError, fetch_server_list, format_server_list,
+            SEND_HOST_ENV, TransferError, fetch_server_list, snapshot_from_list_json,
         )
 
         host = os.environ.get(SEND_HOST_ENV, "")
+        snap = None
         try:
-            lines = format_server_list(fetch_server_list(host))
-            self._last_good = (time.time(), lines)
-            title, body = f"server view · {host} · updated just now", "\n".join(lines) or "no accounts on the server yet"
+            snap = snapshot_from_list_json(fetch_server_list(host))
+            self._last_good_at = time.time()
+            title = f"server · {host} · updated just now"
         except TransferError as e:
-            good = getattr(self, "_last_good", None)
-            age = f" (last good {int(time.time() - good[0])}s ago)" if good else ""
-            title = f"server view · {host or 'no server set'} · {e}{age}"
-            body = "\n".join(good[1]) if good else ""
-        self.app.call_from_thread(self._show, title, body)
+            good = getattr(self, "_last_good_at", None)
+            age = f" · last good {int(time.time() - good)}s ago" if good else ""
+            title = f"server · {e}{age}"
+        self.app.call_from_thread(self._show, title, snap)
 
-    def _show(self, title: str, body: str) -> None:
-        self.query_one("#server-title", Static).update(title)
-        self.query_one("#server-body", Static).update(body)
+    async def _show(self, title: str, snap) -> None:
+        self.query_one("#list-title", Static).update(title)
+        if snap is None:
+            return  # keep the last good cards on screen
+        if not snap.accounts:
+            self.query_one("#list-title", Static).update(title + " · no accounts yet")
+        await self._on_snapshot(snap)
 
 
 class WatchScreen(AccountListScreen):
