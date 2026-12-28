@@ -814,6 +814,16 @@ def fetch_server_list(host: str) -> dict:
     return payload
 
 
+def _plan_record(plan: dict, now: float) -> dict:
+    """``list --json``'s plan block back into the stored ``PlanStore`` record
+    shape (``{"plan": {...}, "fetchedAt": epoch}``) the account card reads."""
+    keep = ("tier", "organizationType", "billingType", "subscriptionStatus", "seatTier")
+    body = {k: plan[k] for k in keep if k in plan}
+    if plan.get("label"):
+        body["planDisplayName"] = plan["label"]
+    return {"plan": body, "fetchedAt": now}
+
+
 def snapshot_from_list_json(payload: dict, now: float | None = None):
     """The server's ``cswap list --json`` as the same snapshot the Watch screen
     draws, so the server's accounts render with the identical cards."""
@@ -865,7 +875,7 @@ def snapshot_from_list_json(payload: dict, now: float | None = None):
         if "seat" in snapshot_fields:
             kwargs["seat"] = plan.get("seat") or ""
         if "subscription_plan" in snapshot_fields:
-            kwargs["subscription_plan"] = plan or None
+            kwargs["subscription_plan"] = _plan_record(plan, now) if plan else None
         accounts.append(AccountSnapshot(**kwargs))
     return AccountsSnapshot(
         active_number=str(active) if active is not None else None,
