@@ -80,6 +80,7 @@ class DashboardScreen(Screen):
             ("Refresh account usage…", "refresh"),
             ("Add account…", "add-menu"),
             ("Disable / enable account…", "disable-menu"),
+            ("Send account to server…", "send-menu"),
             ("Remove account…", "remove-menu"),
             ("Theme…", "theme-menu"),
             ("Quit", "quit"),
@@ -117,6 +118,15 @@ class DashboardScreen(Screen):
             entries.append(
                 (f"{acc.number}  {name}{state}   {action}", f"disable:{acc.number}")
             )
+        entries.append(_BACK)
+        return entries
+
+    def _send_entries(self) -> MenuEntries:
+        snap = self.app.snapshot
+        entries: MenuEntries = [
+            (f"{acc.number}  {acc.email}", f"send:{acc.number}")
+            for acc in (snap.accounts if snap else ())
+        ]
         entries.append(_BACK)
         return entries
 
@@ -188,6 +198,10 @@ class DashboardScreen(Screen):
             app.apply_theme(name)
             app.notify(f"Theme: {name}")
             await self._pop_menu()
+        elif action_id == "send-menu":
+            await self._push_menu("send to server", self._send_entries())
+        elif action_id.startswith("send:"):
+            app.confirm_send(action_id.split(":", 1)[1])
         elif action_id == "disable-menu":
             await self._push_menu("disable / enable", self._disable_entries())
         elif action_id.startswith("disable:"):

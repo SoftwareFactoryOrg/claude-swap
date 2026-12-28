@@ -8,6 +8,7 @@ loop never touches file locks, keychain subprocesses, or the network.
 
 from __future__ import annotations
 
+import os
 import time
 from dataclasses import replace
 from functools import partial
@@ -327,6 +328,33 @@ class CswapApp(App):
             f"{verb} account {number}",
             partial(self.switcher.set_account_disabled, number, target),
         )
+
+    def confirm_send(self, number: str) -> None:
+        from claude_swap.transfer import SEND_HOST_ENV
+
+        host = os.environ.get(SEND_HOST_ENV, "")
+        if not host:
+            self.notify(f"Set {SEND_HOST_ENV}=user@host first", severity="warning")
+            return
+        self.push_screen(
+            ConfirmModal(
+                f"Send account {number} to {host}?\n\n"
+                "The server takes over refreshing its login; this machine "
+                "stops refreshing it.",
+                title="Send account",
+                yes_label="Send",
+            ),
+            partial(self._on_send_confirm, number, host),
+        )
+
+    def _on_send_confirm(self, number: str, host: str, confirmed: bool | None) -> None:
+        if confirmed:
+            from claude_swap.transfer import send_account
+
+            self._start_action(
+                f"Send account {number} to {host}",
+                partial(send_account, self.switcher, number, host),
+            )
 
     def confirm_remove(self, number: str, email: str) -> None:
         self.push_screen(

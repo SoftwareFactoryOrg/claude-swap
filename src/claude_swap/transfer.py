@@ -7,9 +7,12 @@ JSON envelope. No encryption is built in — users compose their own
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import math
 import os
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -753,3 +756,41 @@ def import_usage(
             f"; fetching held for up to {hold_s:.0f}s" if hold_s > 0 else "; holds lifted"
         )
     _eprint(summary)
+
+
+SEND_HOST_ENV = "CSWAP_SEND_HOST"
+
+
+def send_account(switcher: ClaudeAccountSwitcher, account: str, host: str) -> None:
+    """Export one account and import it on ``host`` over ssh, then stop this
+    machine refreshing it.
+
+    The payload goes through ssh's stdin only — never a file, never the log.
+    A refresh token is one-time-use, so after the server takes ownership this
+    machine must not rotate its copy: it is marked shared (see
+    ``set_account_shared``) once the remote import succeeded.
+
+    Raises:
+        TransferError: no host, export failed, or the remote import failed.
+    """
+    if not host:
+        raise TransferError(f"no server set — export {SEND_HOST_ENV}=user@host")
+    num, email, _ = switcher.resolve_account(account)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        export_accounts(switcher, "-", account=num)
+    try:
+        proc = subprocess.run(
+            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host,
+             "~/.local/bin/cswap import - --force"],
+            input=buf.getvalue(), capture_output=True, text=True, timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise TransferError(f"could not reach {host}: {type(e).__name__}")
+    if proc.returncode != 0:
+        # stderr is the remote cswap's own message; it never carries the payload.
+        raise TransferError(
+            f"import on {host} failed: {(proc.stderr or proc.stdout).strip()[-300:]}"
+        )
+    switcher.set_account_shared(num, True)
+    print(f"Sent Account-{num} ({email}) to {host}; this machine will no longer refresh it.")

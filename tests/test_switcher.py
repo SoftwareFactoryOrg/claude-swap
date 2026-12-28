@@ -12703,3 +12703,46 @@ class TestSessionShellGuardCoversEveryMutator:
         s = self._switcher(sample_sequence_data, monkeypatch)
         with pytest.raises(SwitchError):
             s.unset_alias("2")
+
+
+class TestSendAccount:
+    @staticmethod
+    def _switcher(sample_sequence_data):
+        s = ClaudeAccountSwitcher()
+        s._setup_directories()
+        sample_sequence_data["accounts"]["1"]["email"] = "test@example.com"
+        s._write_json(s.sequence_file, sample_sequence_data)
+        return s
+
+    def test_sends_over_ssh_then_marks_shared(self, temp_home, sample_sequence_data):
+        from types import SimpleNamespace
+        from claude_swap import transfer
+        s = self._switcher(sample_sequence_data)
+        seen = {}
+
+        def fake_run(argv, **kw):
+            seen["argv"], seen["input"] = argv, kw["input"]
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with patch.object(transfer, "export_accounts",
+                          lambda *a, **k: print('{"payload": true}')), \
+             patch.object(transfer.subprocess, "run", fake_run), \
+             patch.object(s, "set_account_shared") as shared:
+            transfer.send_account(s, "1", "me@host")
+        assert seen["argv"][-2:] == ["me@host", "~/.local/bin/cswap import - --force"]
+        assert "payload" in seen["input"]
+        shared.assert_called_once_with("1", True)
+
+    def test_failed_remote_import_does_not_mark_shared(
+        self, temp_home, sample_sequence_data
+    ):
+        from types import SimpleNamespace
+        from claude_swap import transfer
+        s = self._switcher(sample_sequence_data)
+        with patch.object(transfer, "export_accounts", lambda *a, **k: print("{}")), \
+             patch.object(transfer.subprocess, "run",
+                          lambda *a, **k: SimpleNamespace(returncode=1, stdout="", stderr="boom")), \
+             patch.object(s, "set_account_shared") as shared:
+            with pytest.raises(transfer.TransferError):
+                transfer.send_account(s, "1", "me@host")
+        shared.assert_not_called()

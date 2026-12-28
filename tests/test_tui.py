@@ -835,6 +835,7 @@ class TestDashboard:
                 "refresh",
                 "add-menu",
                 "disable-menu",
+                "send-menu",
                 "remove-menu",
                 "theme-menu",
                 "quit",
