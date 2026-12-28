@@ -360,8 +360,12 @@ class ServerScreen(AccountListScreen):
     ]
     _EVERY_S = 60
 
+    async def _on_snapshot(self, snap) -> None:
+        # Textual also runs the parent's on_mount, which feeds the *local*
+        # snapshot here; this screen draws only the server's (see _show).
+        return
+
     def on_mount(self) -> None:
-        # Deliberately not super().on_mount(): that follows the local snapshot.
         self.query_one("#accounts", ListView).focus()
         self.action_reload()
         self.set_interval(self._EVERY_S, self.action_reload)
@@ -396,7 +400,7 @@ class ServerScreen(AccountListScreen):
             return  # keep the last good cards on screen
         if not snap.accounts:
             self.query_one("#list-title", Static).update(title + " · no accounts yet")
-        await self._on_snapshot(snap)
+        await AccountListScreen._on_snapshot(self, snap)
 
 
 class WatchScreen(AccountListScreen):
